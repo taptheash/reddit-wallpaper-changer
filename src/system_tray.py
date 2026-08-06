@@ -25,7 +25,8 @@ class SystemTrayApp:
         self.icon = None
         self.running = True
         self.rotation_thread = None
-        self._icon_cache = None  # Cache resized icon to avoid reloading full wallpaper
+        self._icon_cache = None
+        self._changing = False  # Debounce flag
     
     def create_icon_from_wallpaper(self) -> Image.Image:
         """
@@ -134,12 +135,20 @@ class SystemTrayApp:
     
     def _on_change_now(self, icon, item):
         """Handle 'Change Wallpaper Now' menu item."""
+        if self._changing:
+            logger.info("Change already in progress, ignoring request")
+            return
+        
         logger.info("User requested wallpaper change")
+        self._changing = True
         
         def change_in_thread():
-            if self.manager.set_random_wallpaper():
-                self._icon_cache = None  # Invalidate cache
-                self._update_icon_and_menu(icon)
+            try:
+                if self.manager.set_random_wallpaper():
+                    self._icon_cache = None
+                    self._update_icon_and_menu(icon)
+            finally:
+                self._changing = False
         
         threading.Thread(target=change_in_thread, daemon=True).start()
     
