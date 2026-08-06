@@ -121,6 +121,10 @@ class SystemTrayApp:
                 "Open Saved Images",
                 self._on_open_saved,
             ),
+            pystray.MenuItem(
+                "View Log File",
+                self._on_view_log,
+            ),
             pystray.MenuItem("-", None),
             pystray.MenuItem(
                 "Quit",
@@ -162,6 +166,19 @@ class SystemTrayApp:
             subprocess.Popen(f'explorer "{self.config.saved_images_dir}"')
         except Exception as e:
             logger.error(f"Failed to open saved images: {e}")
+    
+    def _on_view_log(self, icon, item):
+        """Open log file in Notepad."""
+        import subprocess
+        import os
+        try:
+            log_path = Path(os.getenv('APPDATA')) / 'RedditWallpaperChanger' / 'logs' / 'wallpaper_changer.log'
+            if log_path.exists():
+                subprocess.Popen(f'notepad "{log_path}"')
+            else:
+                logger.error(f"Log file not found: {log_path}")
+        except Exception as e:
+            logger.error(f"Failed to open log file: {e}")
     
     def _on_quit(self, icon, item):
         """Handle quit menu item."""
