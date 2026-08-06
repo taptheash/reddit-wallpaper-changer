@@ -1,0 +1,24 @@
+{
+  "reddit": {
+    "subreddits": [
+      "EarthPorn",
+      "SpacePorn",
+      "ImaginaryLandscapes"
+    ],
+    "sort_by": "hot",
+    "limit": 50,
+    "filter_nsfw": true,
+    "valid_extensions": [".jpg", ".jpeg", ".png", ".webp"]
+  },
+  "wallpaper": {
+    "rotation_interval_hours": 6,
+    "cache_directory": "cache/images",
+    "min_resolution": [1920, 1080],
+    "save_directory": "saved_images"
+  },
+  "app": {
+    "run_on_startup": true,
+    "check_on_startup": false,
+    "log_level": "INFO"
+  }
+}
