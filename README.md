@@ -156,8 +156,16 @@ To run automatically when Windows starts:
 
 ## Troubleshooting
 
-### "Reddit API credentials not found"
-Make sure your `.env` file is in the same directory as `main.py` and contains valid credentials.
+### 429 "Too Many Requests" errors in the log
+Reddit tightened RSS rate limits in June 2026 to roughly 1 unauthenticated request per
+minute. If you see 429 errors, get a personal RSS auth token:
+
+1. Log into Reddit in your browser and visit https://www.reddit.com/prefs/feeds/
+2. Copy the part of any feed URL after the `?` (looks like `user=xxxx&feed=yyyy`)
+3. Right-click the tray icon → **Settings...** → **Subreddits** tab → paste it into
+   **RSS auth token** → **Save**
+
+This token is tied to your Reddit account - treat it like a password and don't share it.
 
 ### "No valid images found"
 - Check that subreddit names are correct (without `r/`)
@@ -246,7 +254,58 @@ Having issues? Check:
 ## Credits
 
 Built with:
-- [PRAW](https://praw.readthedocs.io/) - Reddit API wrapper
+- [feedparser](https://feedparser.readthedocs.io/) - Reddit RSS parsing
 - [pystray](https://github.com/moses-palmer/pystray) - System tray integration
 - [Pillow](https://python-pillow.org/) - Image handling
 - [requests](https://requests.readthedocs.io/) - HTTP library
+- [BeautifulSoup4](https://www.crummy.com/software/BeautifulSoup/) - HTML parsing
+- [PSVirtualDesktop](https://github.com/mzomparelli/VirtualDesktop) (PowerShell) - Multi-desktop wallpaper support
+
+## Building a Standalone .exe (Sharing With Others)
+
+Want to share this with someone who doesn't have Python installed? You can package
+it into a single `.exe` using PyInstaller.
+
+### 1. Build it
+
+From the project root, run:
+
+```bash
+build.bat
+```
+
+This installs PyInstaller if needed and produces:
+
+```
+dist\WallpaperChanger.exe
+```
+
+That single file is fully standalone - no Python required on the machine you share it with.
+
+### 2. Share it
+
+Just copy `WallpaperChanger.exe` to the other machine and double-click it. It will:
+- Create its own config in `%APPDATA%\RedditWallpaperChanger\`
+- Start with default subreddits (EarthPorn, etc.)
+- Appear in the system tray immediately
+
+Right-click the tray icon -> **Settings...** opens the same settings window, no separate
+Python process needed - the `.exe` relaunches itself in settings mode.
+
+### 3. Optional: multi-desktop wallpaper support
+
+The app can set the wallpaper across all Windows 11 virtual desktops, but this relies
+on the PowerShell **VirtualDesktop** module, which isn't bundled into the `.exe`
+(it's a Windows package, not a Python one). Without it, wallpapers still work fine -
+they just apply to the active virtual desktop only.
+
+To enable it on a new machine, run this once in PowerShell:
+
+```powershell
+Install-Module -Name VirtualDesktop -Force -Scope CurrentUser
+```
+
+### 4. Run on startup (optional)
+
+Use Task Scheduler as described above, but point **Program/script** directly at
+`WallpaperChanger.exe` instead of `python`/`pythonw`, and leave **Add arguments** blank.

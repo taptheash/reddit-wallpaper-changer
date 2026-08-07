@@ -20,12 +20,37 @@ class RedditHandler:
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         }
     
+    @staticmethod
+    def _log_rate_limit_headers(response, subreddit_name: str) -> None:
+        """
+        Log Reddit's rate limit headers if present, so quota status is
+        visible in the log instead of only showing up as a 429 after the fact.
+        
+        Args:
+            response: requests.Response object
+            subreddit_name: Name of subreddit being fetched, for log context
+        """
+        remaining = response.headers.get('x-ratelimit-remaining')
+        reset = response.headers.get('x-ratelimit-reset')
+        used = response.headers.get('x-ratelimit-used')
+        
+        if remaining is not None:
+            try:
+                level = logger.warning if float(remaining) <= 0 else logger.debug
+                level(
+                    f"r/{subreddit_name} rate limit - used: {used}, "
+                    f"remaining: {remaining}, resets in: {reset}s"
+                )
+            except ValueError:
+                logger.debug(f"r/{subreddit_name} rate limit header unparsable: {remaining}")
+    
     def get_images_from_subreddit(
         self,
         subreddit_name: str,
         limit: int = 50,
         filter_nsfw: bool = True,
-        valid_extensions: List[str] = None
+        valid_extensions: List[str] = None,
+        rss_auth: Optional[str] = None
     ) -> List[dict]:
         """
         Fetch images from a subreddit via RSS.
@@ -35,6 +60,10 @@ class RedditHandler:
             limit: Number of posts to check
             filter_nsfw: Whether to skip NSFW posts
             valid_extensions: List of valid image extensions
+            rss_auth: Optional "user=...&feed=..." query string from
+                https://www.reddit.com/prefs/feeds/ - Reddit started rate
+                limiting unauthenticated RSS requests to ~1/minute in June 2026;
+                these per-account tokens bypass that limit even on public feeds.
         
         Returns:
             List of dicts with 'url', 'title', 'subreddit' keys
@@ -46,10 +75,13 @@ class RedditHandler:
         
         try:
             rss_url = f"{self.base_url}/{subreddit_name}/.rss"
-            logger.info(f"Fetching RSS from {rss_url}")
+            if rss_auth:
+                rss_url = f"{rss_url}?{rss_auth}"
+            logger.info(f"Fetching RSS from {rss_url.split('?')[0]}{'?<auth>' if rss_auth else ''}")
             
             # Use requests to fetch RSS with proper headers (feedparser's default UA gets blocked)
             response = requests.get(rss_url, headers=self.headers, timeout=10)
+            self._log_rate_limit_headers(response, subreddit_name)
             response.raise_for_status()
             
             feed = feedparser.parse(response.content)
@@ -130,7 +162,8 @@ class RedditHandler:
         subreddit_list: List[str],
         limit: int = 50,
         filter_nsfw: bool = True,
-        valid_extensions: List[str] = None
+        valid_extensions: List[str] = None,
+        rss_auth: Optional[str] = None
     ) -> List[dict]:
         """
         Fetch images from multiple subreddits with a delay between requests
@@ -141,18 +174,22 @@ class RedditHandler:
             limit: Posts to check per subreddit
             filter_nsfw: Whether to skip NSFW
             valid_extensions: Valid image extensions
+            rss_auth: Optional "user=...&feed=..." token, see get_images_from_subreddit
         
         Returns:
             Combined list of images from all subreddits
         """
         all_images = []
+        # With auth tokens Reddit's rate limit doesn't apply, so we can move faster.
+        # Without auth, keep the longer gap as a safety margin.
+        delay = 1 if rss_auth else 5
+        
         for i, sub in enumerate(subreddit_list):
-            # Add delay between subreddit requests to avoid rate limiting
             if i > 0:
-                time.sleep(5)
+                time.sleep(delay)
             
             images = self.get_images_from_subreddit(
-                sub, limit, filter_nsfw, valid_extensions
+                sub, limit, filter_nsfw, valid_extensions, rss_auth
             )
             all_images.extend(images)
         

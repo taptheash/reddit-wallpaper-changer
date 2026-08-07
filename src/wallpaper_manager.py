@@ -43,7 +43,8 @@ class WallpaperManager:
         return {
             'last_wallpaper_set': None,
             'last_wallpaper_path': None,
-            'rotation_count': 0
+            'rotation_count': 0,
+            'history': []
         }
     
     def _save_state(self) -> None:
@@ -77,8 +78,11 @@ class WallpaperManager:
     
     def get_random_wallpaper(self) -> Optional[dict]:
         """
-        Fetch random wallpaper from configured subreddits with resolution validation.
-        Tries multiple images until one meets requirements.
+        Fetch random wallpaper with resolution validation.
+        Only queries a small random subset of configured subreddits per call,
+        rather than all of them - this avoids tripping Reddit's rate limiting
+        when several subreddits are configured. Over many rotations, all
+        configured subreddits still get used.
         
         Returns:
             Image dict with 'url', 'title', 'subreddit' or None if failed
@@ -91,12 +95,19 @@ class WallpaperManager:
         min_res = self.config.get('wallpaper.min_resolution', [1920, 1080])
         min_width, min_height = min_res[0], min_res[1]
         
+        # Only hit a couple of subreddits this rotation, chosen at random.
+        # Keeps request volume low enough to avoid Reddit's rate limiting.
+        sample_size = min(2, len(subreddits))
+        subreddits_to_query = random.sample(subreddits, sample_size)
+        logger.debug(f"Querying subreddits this rotation: {subreddits_to_query}")
+        
         # Fetch candidate images
         images = self.reddit.get_images_from_subreddits(
-            subreddit_list=subreddits,
+            subreddit_list=subreddits_to_query,
             limit=self.config.get('reddit.limit', 50),
             filter_nsfw=self.config.get('reddit.filter_nsfw', True),
-            valid_extensions=self.config.get('reddit.valid_extensions')
+            valid_extensions=self.config.get('reddit.valid_extensions'),
+            rss_auth=self.config.get('reddit.rss_auth', '') or None
         )
         
         if not images:
@@ -169,6 +180,18 @@ class WallpaperManager:
             'subreddit': image_info['subreddit'],
             'url': image_info['url']
         }
+        
+        # Append to history (most recent first), capped at 30 entries
+        history = self.state.get('history', [])
+        history.insert(0, {
+            'timestamp': self.state['last_wallpaper_set'],
+            'title': image_info['title'],
+            'subreddit': image_info['subreddit'],
+            'url': image_info['url'],
+            'path': str(save_path)
+        })
+        self.state['history'] = history[:30]
+        
         self._save_state()
         
         logger.info(

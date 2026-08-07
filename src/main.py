@@ -51,6 +51,16 @@ def setup_logging(log_level: str = "INFO"):
 
 def main():
     """Main application entry point."""
+    # If launched with --settings, open the settings window instead of the tray app.
+    # This lets a single bundled .exe serve both roles (see system_tray.py).
+    if '--settings' in sys.argv:
+        import tkinter as tk
+        from settings_gui import SettingsWindow
+        root = tk.Tk()
+        SettingsWindow(root)
+        root.mainloop()
+        return
+    
     # Setup logging
     logger = setup_logging()
     logger.info("Starting Reddit Wallpaper Changer (RSS Mode - No Authentication Needed)")

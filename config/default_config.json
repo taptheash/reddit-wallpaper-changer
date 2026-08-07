@@ -8,6 +8,7 @@
     "sort_by": "hot",
     "limit": 50,
     "filter_nsfw": true,
+    "rss_auth": "",
     "valid_extensions": [".jpg", ".jpeg", ".png", ".webp"]
   },
   "wallpaper": {

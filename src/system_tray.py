@@ -115,6 +115,10 @@ class SystemTrayApp:
                 self._on_save_current,
             ),
             pystray.MenuItem(
+                "Settings...",
+                self._on_open_gui_settings,
+            ),
+            pystray.MenuItem(
                 "Open Settings Folder",
                 self._on_open_settings,
             ),
@@ -147,6 +151,7 @@ class SystemTrayApp:
                 if self.manager.set_random_wallpaper():
                     self._icon_cache = None
                     self._update_icon_and_menu(icon)
+                    self._notify_wallpaper_changed(icon)
             finally:
                 self._changing = False
         
@@ -167,6 +172,26 @@ class SystemTrayApp:
             subprocess.Popen(f'explorer "{self.config.config_path.parent}"')
         except Exception as e:
             logger.error(f"Failed to open settings: {e}")
+    
+    def _on_open_gui_settings(self, icon, item):
+        """Launch the settings window - as a self-relaunch if frozen (.exe), or as
+        a separate script process during development."""
+        import subprocess
+        import sys
+        try:
+            if getattr(sys, 'frozen', False):
+                # Running as a bundled .exe - relaunch self with --settings flag
+                subprocess.Popen([sys.executable, '--settings'])
+            else:
+                # Dev mode - launch the script directly via pythonw (no console flash)
+                gui_path = Path(__file__).parent / 'settings_gui.py'
+                exe = sys.executable
+                pythonw = exe.replace('python.exe', 'pythonw.exe')
+                interpreter = pythonw if Path(pythonw).exists() else exe
+                subprocess.Popen([interpreter, str(gui_path)])
+            logger.info("Launched settings GUI")
+        except Exception as e:
+            logger.error(f"Failed to launch settings GUI: {e}")
     
     def _on_open_saved(self, icon, item):
         """Open saved images folder in explorer."""
@@ -205,6 +230,18 @@ class SystemTrayApp:
         except Exception as e:
             logger.error(f"Failed to update icon: {e}")
     
+    def _notify_wallpaper_changed(self, icon):
+        """Show a toast notification with the new wallpaper's info."""
+        try:
+            image_info = self.manager.state.get('last_image_info', {})
+            title = image_info.get('title', 'New wallpaper')[:60]
+            subreddit = image_info.get('subreddit', 'Unknown')
+            icon.notify(title, f"r/{subreddit}")
+        except Exception as e:
+            # Balloon notifications aren't supported on all platforms/backends -
+            # this should never break the wallpaper change itself.
+            logger.debug(f"Failed to show notification: {e}")
+    
     def rotation_loop(self):
         """Background thread for wallpaper rotation."""
         logger.info("Starting rotation loop")
@@ -215,14 +252,17 @@ class SystemTrayApp:
         
         while self.running:
             try:
+                self.config.load()  # Pick up changes saved from the Settings GUI
+                
                 if self.manager.should_rotate():
                     logger.info("Time to rotate wallpaper")
-                    self.manager.set_random_wallpaper()
-                    self.manager.cleanup_old_images()
-                    self._icon_cache = None  # Invalidate cache on rotation
-                    
-                    if self.icon:
-                        self._update_icon_and_menu(self.icon)
+                    if self.manager.set_random_wallpaper():
+                        self.manager.cleanup_old_images()
+                        self._icon_cache = None  # Invalidate cache on rotation
+                        
+                        if self.icon:
+                            self._update_icon_and_menu(self.icon)
+                            self._notify_wallpaper_changed(self.icon)
                 
                 time.sleep(60)
             

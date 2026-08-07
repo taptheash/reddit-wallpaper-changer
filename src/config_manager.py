@@ -43,7 +43,7 @@ class ConfigManager:
             try:
                 with open(self.config_path, 'r') as f:
                     self.config = json.load(f)
-                logger.info(f"Config loaded from {self.config_path}")
+                logger.debug(f"Config loaded from {self.config_path}")
             except json.JSONDecodeError as e:
                 logger.error(f"Failed to parse config: {e}")
                 self.config = self._get_default_config()
@@ -99,6 +99,7 @@ class ConfigManager:
                 "sort_by": "hot",
                 "limit": 50,
                 "filter_nsfw": True,
+                "rss_auth": "",
                 "valid_extensions": [".jpg", ".jpeg", ".png", ".webp"]
             },
             "wallpaper": {
