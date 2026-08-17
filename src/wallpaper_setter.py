@@ -53,6 +53,10 @@ class WallpaperSetter:
             True if successful, False otherwise
         """
         try:
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+            
             result = subprocess.run(
                 [
                     'powershell', '-NoProfile', '-Command',
@@ -60,7 +64,9 @@ class WallpaperSetter:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=15
+                timeout=15,
+                startupinfo=startupinfo,
+                creationflags=subprocess.CREATE_NO_WINDOW
             )
             
             if result.returncode == 0:

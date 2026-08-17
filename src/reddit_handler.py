@@ -50,7 +50,8 @@ class RedditHandler:
         limit: int = 50,
         filter_nsfw: bool = True,
         valid_extensions: List[str] = None,
-        rss_auth: Optional[str] = None
+        rss_auth: Optional[str] = None,
+        sort: str = 'hot'
     ) -> List[dict]:
         """
         Fetch images from a subreddit via RSS.
@@ -64,6 +65,10 @@ class RedditHandler:
                 https://www.reddit.com/prefs/feeds/ - Reddit started rate
                 limiting unauthenticated RSS requests to ~1/minute in June 2026;
                 these per-account tokens bypass that limit even on public feeds.
+            sort: 'hot', 'new', or 'top' - Reddit's plain RSS endpoint only
+                exposes ~25 posts per listing with no pagination, so pulling
+                from different sort orders is how we reach more than just
+                the same 25 "hot" posts every time.
         
         Returns:
             List of dicts with 'url', 'title', 'subreddit' keys
@@ -74,10 +79,17 @@ class RedditHandler:
         images = []
         
         try:
-            rss_url = f"{self.base_url}/{subreddit_name}/.rss"
+            if sort == 'new':
+                rss_url = f"{self.base_url}/{subreddit_name}/new/.rss"
+            elif sort == 'top':
+                rss_url = f"{self.base_url}/{subreddit_name}/top/.rss?t=week"
+            else:
+                rss_url = f"{self.base_url}/{subreddit_name}/.rss"
+            
             if rss_auth:
-                rss_url = f"{rss_url}?{rss_auth}"
-            logger.info(f"Fetching RSS from {rss_url.split('?')[0]}{'?<auth>' if rss_auth else ''}")
+                separator = '&' if '?' in rss_url else '?'
+                rss_url = f"{rss_url}{separator}{rss_auth}"
+            logger.info(f"Fetching {sort} RSS from {rss_url.split('?')[0]}{'?<auth>' if rss_auth else ''}")
             
             # Use requests to fetch RSS with proper headers (feedparser's default UA gets blocked)
             response = requests.get(rss_url, headers=self.headers, timeout=10)
@@ -147,14 +159,12 @@ class RedditHandler:
             except Exception as e:
                 logger.debug(f"Error parsing content links: {e}")
         
-        # Method 2: media_thumbnail (640px preview, fallback only)
-        if entry.get('media_thumbnail'):
-            for thumb in entry.media_thumbnail:
-                url = thumb.get('url', '')
-                if url:
-                    logger.debug(f"Falling back to media_thumbnail: {url[:60]}")
-                    return url
-        
+        # No usable full-resolution image found. We deliberately do NOT fall
+        # back to media_thumbnail here - Reddit's RSS thumbnails are always
+        # small (~140px) regardless of what dimensions the feed claims, so
+        # they can never satisfy a real wallpaper resolution requirement.
+        # Better to report no candidate than waste a download on something
+        # guaranteed to fail validation.
         return None
     
     def get_images_from_subreddits(
@@ -163,7 +173,8 @@ class RedditHandler:
         limit: int = 50,
         filter_nsfw: bool = True,
         valid_extensions: List[str] = None,
-        rss_auth: Optional[str] = None
+        rss_auth: Optional[str] = None,
+        sorts: List[str] = None
     ) -> List[dict]:
         """
         Fetch images from multiple subreddits with a delay between requests
@@ -175,23 +186,32 @@ class RedditHandler:
             filter_nsfw: Whether to skip NSFW
             valid_extensions: Valid image extensions
             rss_auth: Optional "user=...&feed=..." token, see get_images_from_subreddit
+            sorts: Which listing types to pull from each subreddit, e.g.
+                ['hot'] or ['hot', 'new', 'top']. Each sort is a separate
+                request. Defaults to just 'hot' if not specified.
         
         Returns:
-            Combined list of images from all subreddits
+            Combined list of images from all subreddits/sorts
         """
+        if sorts is None:
+            sorts = ['hot']
+        
         all_images = []
         # With auth tokens Reddit's rate limit doesn't apply, so we can move faster.
         # Without auth, keep the longer gap as a safety margin.
         delay = 1 if rss_auth else 5
         
-        for i, sub in enumerate(subreddit_list):
-            if i > 0:
-                time.sleep(delay)
-            
-            images = self.get_images_from_subreddit(
-                sub, limit, filter_nsfw, valid_extensions, rss_auth
-            )
-            all_images.extend(images)
+        first_request = True
+        for sub in subreddit_list:
+            for sort in sorts:
+                if not first_request:
+                    time.sleep(delay)
+                first_request = False
+                
+                images = self.get_images_from_subreddit(
+                    sub, limit, filter_nsfw, valid_extensions, rss_auth, sort
+                )
+                all_images.extend(images)
         
         return all_images
     

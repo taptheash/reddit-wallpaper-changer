@@ -59,10 +59,21 @@ class WallpaperManager:
     def should_rotate(self) -> bool:
         """
         Check if enough time has passed to rotate wallpaper.
+        After a failed attempt, waits a short cooldown before trying again
+        instead of retrying every loop tick (every ~60s) all day.
         
         Returns:
             True if rotation is due, False otherwise
         """
+        last_failed = self.state.get('last_failed_attempt')
+        if last_failed:
+            try:
+                failed_at = datetime.fromisoformat(last_failed)
+                if datetime.now() < failed_at + timedelta(minutes=10):
+                    return False
+            except Exception:
+                pass
+        
         if self.state['last_wallpaper_set'] is None:
             return True
         
@@ -101,18 +112,38 @@ class WallpaperManager:
         subreddits_to_query = random.sample(subreddits, sample_size)
         logger.debug(f"Querying subreddits this rotation: {subreddits_to_query}")
         
+        # With an RSS auth token, Reddit's rate limit doesn't apply, so we can
+        # afford to pull from hot/new/top instead of just the same 25 hot posts
+        # every time - this is what actually gives more variety over a day of
+        # rotations. Without a token, stay conservative to avoid 429s.
+        rss_auth = self.config.get('reddit.rss_auth', '') or None
+        sorts = ['hot', 'new', 'top'] if rss_auth else ['hot']
+        
         # Fetch candidate images
         images = self.reddit.get_images_from_subreddits(
             subreddit_list=subreddits_to_query,
             limit=self.config.get('reddit.limit', 50),
             filter_nsfw=self.config.get('reddit.filter_nsfw', True),
             valid_extensions=self.config.get('reddit.valid_extensions'),
-            rss_auth=self.config.get('reddit.rss_auth', '') or None
+            rss_auth=rss_auth,
+            sorts=sorts
         )
         
         if not images:
             logger.warning("No images found from subreddits")
             return None
+        
+        # Skip images already shown recently, based on the same URL appearing
+        # in history. Falls back to the full candidate list if everything
+        # fetched this round has already been seen (better a repeat than
+        # no wallpaper at all).
+        seen_urls = {entry.get('url') for entry in self.state.get('history', [])}
+        unseen_images = [img for img in images if img['url'] not in seen_urls]
+        
+        if unseen_images:
+            images = unseen_images
+        else:
+            logger.debug("All fetched images were already shown recently - allowing repeats")
         
         # Shuffle to avoid always trying the same image first
         random.shuffle(images)
@@ -150,6 +181,7 @@ class WallpaperManager:
         image_info = self.get_random_wallpaper()
         if not image_info:
             logger.error("Failed to get image from Reddit")
+            self._record_failure()
             return False
         
         # Generate filename
@@ -159,6 +191,7 @@ class WallpaperManager:
         # Download image
         if not RedditHandler.download_image(image_info['url'], str(save_path)):
             logger.error(f"Failed to download image from {image_info['url']}")
+            self._record_failure()
             return False
         
         # Validate image
@@ -169,6 +202,7 @@ class WallpaperManager:
         # Set as wallpaper
         if not WallpaperSetter.set_wallpaper(str(save_path)):
             logger.error("Failed to set wallpaper")
+            self._record_failure()
             return False
         
         # Update state
@@ -180,8 +214,9 @@ class WallpaperManager:
             'subreddit': image_info['subreddit'],
             'url': image_info['url']
         }
+        self.state.pop('last_failed_attempt', None)
         
-        # Append to history (most recent first), capped at 30 entries
+        # Append to history (most recent first), capped at 150 entries
         history = self.state.get('history', [])
         history.insert(0, {
             'timestamp': self.state['last_wallpaper_set'],
@@ -190,7 +225,7 @@ class WallpaperManager:
             'url': image_info['url'],
             'path': str(save_path)
         })
-        self.state['history'] = history[:30]
+        self.state['history'] = history[:150]
         
         self._save_state()
         
@@ -199,6 +234,12 @@ class WallpaperManager:
             f"from r/{image_info['subreddit']}"
         )
         return True
+    
+    def _record_failure(self) -> None:
+        """Record a failed rotation attempt so should_rotate() backs off
+        instead of retrying every loop tick until it succeeds."""
+        self.state['last_failed_attempt'] = datetime.now().isoformat()
+        self._save_state()
     
     def cleanup_old_images(self, keep_count: int = 10) -> None:
         """
