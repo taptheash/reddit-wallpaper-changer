@@ -1,9 +1,9 @@
 import logging
 import random
+import time
 import json
 import os
 import re
-from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -22,6 +22,7 @@ class WallpaperManager:
     # Retry delays after consecutive failures, in minutes: 10, 20, 40 ... capped at 6h
     BACKOFF_BASE_MINUTES = 10
     BACKOFF_MAX_MINUTES = 360
+    MAX_DOWNLOAD_ATTEMPTS = 3
 
     def __init__(self, config_manager: ConfigManager):
         """
@@ -110,27 +111,33 @@ class WallpaperManager:
         return self._source
 
     def get_random_wallpaper(self) -> Optional[dict]:
+        """Return one candidate image, or None (see get_candidates)."""
+        candidates = self.get_candidates()
+        return candidates[0] if candidates else None
+
+    def get_candidates(self) -> list:
         """
         Pick a random search term, fetch candidates that already meet the
         minimum resolution (sources report dimensions up front), and return
         one that hasn't been shown recently.
         
         Returns:
-            Image dict with 'url', 'title', 'subreddit' (display label), etc.
-            or None if nothing usable was found
+            List of image dicts ('url', 'title', 'subreddit' display label...),
+            best first; empty if nothing usable was found
         """
-        queries = self.config.get('source.queries', [])
-        if not queries:
+        queries = self.config.get('source.queries', []) or []
+        provider = self.config.get('source.provider', 'wallhaven')
+        if not queries and provider != 'wikimedia':   # Wikimedia uses categories instead
             self.last_error = "No search terms configured"
             logger.error(self.last_error)
-            return None
+            return []
         
         min_res = self.config.get('wallpaper.min_resolution', [1920, 1080])
         min_width, min_height = min_res[0], min_res[1]
         filter_nsfw = self.config.get('source.filter_nsfw', True)
         
         # One search term per rotation keeps us to a single API request.
-        query = random.choice(queries)
+        query = random.choice(queries) if queries else ""
         source = self._get_source()
         
         try:
@@ -138,30 +145,34 @@ class WallpaperManager:
         except SourceError as e:
             self.last_error = str(e)
             logger.error(f"{source.name}: {e}")
-            return None
+            return []
         except requests.RequestException as e:
             self.last_error = f"Network error reaching {source.name}"
             logger.error(f"Network error fetching '{query}' from {source.name}: {redact(e)}")
-            return None
+            return []
         except ValueError as e:  # bad JSON
             self.last_error = f"Unexpected response from {source.name}"
             logger.error(f"Unexpected response from {source.name}: {e}")
-            return None
+            return []
+        except Exception as e:  # never let a source bug kill the rotation thread
+            self.last_error = f"Unexpected error from {source.name}"
+            logger.exception(f"Unexpected error from {source.name}: {redact(e)}")
+            return []
         
         if not images:
-            self.last_error = f"No images found for '{query}'"
+            self.last_error = f"No images found for '{query}'" if query else "No images found"
             logger.warning(self.last_error)
-            return None
+            return []
         
-        # Avoid repeats from the recent history; allow them if that's all we have.
+        # Unseen images first (shuffled), recently shown ones only as a last resort.
         seen_urls = {entry.get('url') for entry in self.state.get('history', [])}
         unseen = [img for img in images if img['url'] not in seen_urls]
-        if unseen:
-            images = unseen
-        else:
+        seen = [img for img in images if img['url'] in seen_urls]
+        random.shuffle(unseen)
+        random.shuffle(seen)
+        if not unseen:
             logger.debug("All candidates were shown recently - allowing repeats")
-        
-        return random.choice(images)
+        return unseen + seen
     
     def set_random_wallpaper(self) -> bool:
         """
@@ -170,19 +181,26 @@ class WallpaperManager:
         Returns:
             True if successful, False otherwise
         """
-        # Fetch random image
-        image_info = self.get_random_wallpaper()
-        if not image_info:
+        candidates = self.get_candidates()
+        if not candidates:
             logger.error("Failed to get a wallpaper image")
             self._record_failure()
             return False
         
-        # Generate filename
         filename = f"wallpaper_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg"
         save_path = self.config.cache_dir / filename
+        source = self._get_source()
         
-        # Download image
-        if not download_image(image_info['url'], str(save_path)):
+        # Try a few candidates - one image server hiccup shouldn't fail the rotation.
+        image_info = None
+        for attempt, candidate in enumerate(candidates[:self.MAX_DOWNLOAD_ATTEMPTS]):
+            if attempt:
+                time.sleep(2)
+            if download_image(candidate['url'], str(save_path),
+                              headers=source.download_headers(candidate)):
+                image_info = candidate
+                break
+        if image_info is None:
             self.last_error = "Image download failed"
             self._record_failure()
             return False
@@ -201,7 +219,7 @@ class WallpaperManager:
         
         # Source-specific bookkeeping (Unsplash requires a download ping)
         try:
-            self._get_source().mark_used(image_info)
+            source.mark_used(image_info)
         except Exception as e:
             logger.debug(f"mark_used failed: {redact(e)}")
         

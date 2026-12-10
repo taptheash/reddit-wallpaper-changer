@@ -49,8 +49,11 @@ def main():
         print(f"  - {img['title']}  [{img['width']}x{img['height']}]  {img['subreddit']}")
 
     tmp = Path(tempfile.gettempdir()) / 'wallpaper_source_test.jpg'
-    if not download_image(images[0]['url'], str(tmp)):
-        print("FAILED: could not download the first image")
+    for img in images[:3]:   # same retry rule as the app
+        if download_image(img['url'], str(tmp), headers=source.download_headers(img)):
+            break
+    else:
+        print("FAILED: could not download any of the first 3 images")
         return 1
 
     from PIL import Image

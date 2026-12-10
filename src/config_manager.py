@@ -137,17 +137,31 @@ class ConfigManager:
         """Return default configuration."""
         return {
             "source": {
-                "provider": "wallhaven",
-                "queries": ["landscape", "mountains", "space"],
+                "provider": "mix",
+                "queries": ["landscape", "mountains", "lake", "forest"],
                 "filter_nsfw": True,
                 "wallhaven": {
                     "api_key": "",
                     "categories": "100",
                     "sorting": "toplist",
-                    "top_range": "1y"
+                    "top_range": "1y",
+                    "photos_only": True
+                },
+                "wikimedia": {
+                    "categories": [
+                        "Featured pictures of landscapes",
+                        "Featured pictures of coasts",
+                        "Featured pictures of volcanoes",
+                        "Featured pictures of islands",
+                        "Featured pictures of caves"
+                    ]
                 },
                 "unsplash": {
                     "access_key": ""
+                },
+                "worker": {
+                    "url": "",
+                    "token": ""
                 }
             },
             "wallpaper": {

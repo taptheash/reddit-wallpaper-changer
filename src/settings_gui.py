@@ -8,11 +8,8 @@ Launched from the tray menu as a separate process.
 import json
 import logging
 import os
-import subprocess
-import sys
 import tkinter as tk
 from datetime import datetime
-from pathlib import Path
 from tkinter import messagebox, ttk
 
 from config_manager import ConfigManager
@@ -25,8 +22,8 @@ class SettingsWindow:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Wallpaper Changer - Settings")
-        self.root.geometry("540x560")
-        self.root.minsize(500, 520)
+        self.root.geometry("560x730")
+        self.root.minsize(520, 690)
 
         self.config = ConfigManager()
 
@@ -58,7 +55,9 @@ class SettingsWindow:
     # ---------------- Source tab ----------------
 
     PROVIDERS = {
-        'wallhaven': "Wallhaven - no key needed, photos + digital art",
+        'mix': "Mix - rotate between all sources below (recommended)",
+        'wikimedia': "Wikimedia Commons - curated featured landscape photos, no key",
+        'wallhaven': "Wallhaven - large wallpaper library, no key",
         'unsplash': "Unsplash - real photography, needs free access key",
     }
 
@@ -72,9 +71,19 @@ class SettingsWindow:
                 anchor='w', padx=20
             )
 
+        self.photos_only_var = tk.BooleanVar(value=self.config.get('source.wallhaven.photos_only', True))
+        ttk.Checkbutton(
+            frame, text="Wallhaven: photos only (skip digital art, anime, renders)",
+            variable=self.photos_only_var
+        ).pack(anchor='w', padx=20, pady=(6, 0))
+        ttk.Label(
+            frame, text="Mix uses Unsplash only when a key is entered below.",
+            foreground='gray'
+        ).pack(anchor='w', padx=20)
+
         ttk.Separator(frame, orient='horizontal').pack(fill='x', padx=10, pady=10)
 
-        ttk.Label(frame, text="Search terms (one is picked at random each rotation):").pack(
+        ttk.Label(frame, text="Search terms for Wallhaven/Unsplash (one picked at random each rotation):").pack(
             anchor='w', padx=10, pady=(0, 4)
         )
         list_frame = ttk.Frame(frame)
@@ -120,12 +129,24 @@ class SettingsWindow:
         ttk.Entry(keys, textvariable=self.wallhaven_key_var, show='*').grid(
             row=1, column=1, sticky='ew', padx=(8, 0), pady=2
         )
+        ttk.Label(keys, text="Wallpaper Worker URL:").grid(row=2, column=0, sticky='w', pady=(10, 2))
+        self.worker_url_var = tk.StringVar(value=self.config.get('source.worker.url', ''))
+        ttk.Entry(keys, textvariable=self.worker_url_var).grid(
+            row=2, column=1, sticky='ew', padx=(8, 0), pady=(10, 2)
+        )
+        ttk.Label(keys, text="Worker app token:").grid(row=3, column=0, sticky='w', pady=2)
+        self.worker_token_var = tk.StringVar(value=self.config.get('source.worker.token', ''))
+        ttk.Entry(keys, textvariable=self.worker_token_var, show='*').grid(
+            row=3, column=1, sticky='ew', padx=(8, 0), pady=2
+        )
         ttk.Label(
             frame,
             text=(
                 "Unsplash: create a free app at unsplash.com/developers and paste its "
                 "Access Key. Wallhaven works without a key; one is only needed for "
-                "non-SFW results."
+                "non-SFW results. With a Worker URL set, images come from the Worker "
+                "(which holds its own keys) and the keys above are only used if the "
+                "Worker can't be reached."
             ),
             foreground='gray', wraplength=480, justify='left'
         ).pack(anchor='w', padx=10, pady=(0, 10))
@@ -319,11 +340,19 @@ class SettingsWindow:
     def _on_save(self):
         # Validate and collect search terms
         queries = list(self.query_listbox.get(0, 'end'))
-        if not queries:
+        provider = self.provider_var.get()
+        if not queries and provider != 'wikimedia':
             messagebox.showerror("Invalid", "You need at least one search term.")
             return
-        provider = self.provider_var.get()
-        if provider == 'unsplash' and not self.unsplash_key_var.get().strip():
+        worker_url = self.worker_url_var.get().strip().rstrip('/')
+        worker_token = self.worker_token_var.get().strip()
+        if worker_url and not worker_url.startswith(('https://', 'http://')):
+            messagebox.showerror("Invalid", "The Worker URL should start with https://")
+            return
+        if worker_url and not worker_token:
+            messagebox.showerror("Missing token", "Enter the Worker app token too (see the Source tab).")
+            return
+        if provider == 'unsplash' and not worker_url and not self.unsplash_key_var.get().strip():
             messagebox.showerror("Missing key", "Unsplash needs an access key (see the Source tab).")
             return
 
@@ -350,6 +379,9 @@ class SettingsWindow:
         self.config.set('source.queries', queries)
         self.config.set('source.unsplash.access_key', self.unsplash_key_var.get().strip())
         self.config.set('source.wallhaven.api_key', self.wallhaven_key_var.get().strip())
+        self.config.set('source.wallhaven.photos_only', bool(self.photos_only_var.get()))
+        self.config.set('source.worker.url', worker_url)
+        self.config.set('source.worker.token', worker_token)
         self.config.set('source.filter_nsfw', bool(self.filter_nsfw_var.get()))
         self.config.set('wallpaper.rotation_interval_hours', interval)
         self.config.set('wallpaper.min_resolution', [min_width, min_height])

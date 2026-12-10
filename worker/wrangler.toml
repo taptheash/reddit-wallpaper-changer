@@ -1,0 +1,21 @@
+# Wallpaper image service - deployed by Cloudflare Workers Builds on every
+# push to master that touches worker/ (root directory: /worker).
+name = "wallpaper"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Served at https://wallpaper.taptheash.us (DNS record is created on deploy).
+routes = [
+  { pattern = "wallpaper.taptheash.us", custom_domain = true }
+]
+
+# Caches upstream lookups (Wikimedia category lists 24h, Wallhaven pages 1h).
+[[kv_namespaces]]
+binding = "CACHE"
+id = "2d92a799059841f4acb6ffb33198d93b"
+
+# Secrets - set in the dashboard (Settings > Variables and Secrets), never here:
+#   APP_TOKEN            required; the apps send it as X-App-Token
+#   UNSPLASH_ACCESS_KEY  optional; enables Unsplash (and adds it to mix)
+#   WALLHAVEN_API_KEY    optional; only needed for non-SFW Wallhaven results

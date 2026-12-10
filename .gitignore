@@ -47,3 +47,14 @@ downloaded_images/
 # OS
 .DS_Store
 Thumbs.db
+
+# Test / lint caches
+.pytest_cache/
+.ruff_cache/
+
+# Worker (Node)
+node_modules/
+.wrangler/
+
+# Old build copy in the project root (real builds go to dist/)
+/WallpaperChanger.exe
