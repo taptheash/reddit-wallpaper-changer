@@ -2,11 +2,14 @@ import logging
 import random
 import json
 import os
+import re
 from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Optional
 
-from reddit_handler import RedditHandler
+import requests
+
+from image_sources import build_source, download_image, redact, SourceError
 from wallpaper_setter import WallpaperSetter
 from config_manager import ConfigManager
 
@@ -16,17 +19,22 @@ logger = logging.getLogger(__name__)
 class WallpaperManager:
     """Manages wallpaper fetching, downloading, and setting."""
     
-    def __init__(self, config_manager: ConfigManager, reddit_handler: RedditHandler):
+    # Retry delays after consecutive failures, in minutes: 10, 20, 40 ... capped at 6h
+    BACKOFF_BASE_MINUTES = 10
+    BACKOFF_MAX_MINUTES = 360
+
+    def __init__(self, config_manager: ConfigManager):
         """
         Initialize wallpaper manager.
         
         Args:
             config_manager: Configuration manager instance
-            reddit_handler: Reddit handler instance
         """
         self.config = config_manager
-        self.reddit = reddit_handler
         self.config.ensure_directories()
+        self._source = None
+        self._source_sig = None
+        self.last_error = None  # Human-readable reason for the most recent failure
         
         self.state_file = self.config.cache_dir / 'state.json'
         self.state = self._load_state()
@@ -59,8 +67,8 @@ class WallpaperManager:
     def should_rotate(self) -> bool:
         """
         Check if enough time has passed to rotate wallpaper.
-        After a failed attempt, waits a short cooldown before trying again
-        instead of retrying every loop tick (every ~60s) all day.
+        After failed attempts, backs off exponentially (10, 20, 40 min ... 6h)
+        instead of retrying on a fixed short interval forever.
         
         Returns:
             True if rotation is due, False otherwise
@@ -69,7 +77,7 @@ class WallpaperManager:
         if last_failed:
             try:
                 failed_at = datetime.fromisoformat(last_failed)
-                if datetime.now() < failed_at + timedelta(minutes=10):
+                if datetime.now() < failed_at + timedelta(minutes=self.retry_delay_minutes()):
                     return False
             except Exception:
                 pass
@@ -87,88 +95,73 @@ class WallpaperManager:
             logger.error(f"Error checking rotation time: {e}")
             return True
     
+    def retry_delay_minutes(self) -> int:
+        """Current backoff delay based on how many rotations in a row failed."""
+        n = max(1, self.state.get('consecutive_failures', 1))
+        return min(self.BACKOFF_BASE_MINUTES * 2 ** (n - 1), self.BACKOFF_MAX_MINUTES)
+
+    def _get_source(self):
+        """Return the configured image source, rebuilding it if Settings changed it."""
+        sig = json.dumps(self.config.get('source', {}), sort_keys=True)
+        if self._source is None or sig != self._source_sig:
+            self._source = build_source(self.config)
+            self._source_sig = sig
+            logger.info(f"Using image source: {self._source.name}")
+        return self._source
+
     def get_random_wallpaper(self) -> Optional[dict]:
         """
-        Fetch random wallpaper with resolution validation.
-        Only queries a small random subset of configured subreddits per call,
-        rather than all of them - this avoids tripping Reddit's rate limiting
-        when several subreddits are configured. Over many rotations, all
-        configured subreddits still get used.
+        Pick a random search term, fetch candidates that already meet the
+        minimum resolution (sources report dimensions up front), and return
+        one that hasn't been shown recently.
         
         Returns:
-            Image dict with 'url', 'title', 'subreddit' or None if failed
+            Image dict with 'url', 'title', 'subreddit' (display label), etc.
+            or None if nothing usable was found
         """
-        subreddits = self.config.get('reddit.subreddits', [])
-        if not subreddits:
-            logger.error("No subreddits configured")
+        queries = self.config.get('source.queries', [])
+        if not queries:
+            self.last_error = "No search terms configured"
+            logger.error(self.last_error)
             return None
         
         min_res = self.config.get('wallpaper.min_resolution', [1920, 1080])
         min_width, min_height = min_res[0], min_res[1]
+        filter_nsfw = self.config.get('source.filter_nsfw', True)
         
-        # Only hit a couple of subreddits this rotation, chosen at random.
-        # Keeps request volume low enough to avoid Reddit's rate limiting.
-        sample_size = min(2, len(subreddits))
-        subreddits_to_query = random.sample(subreddits, sample_size)
-        logger.debug(f"Querying subreddits this rotation: {subreddits_to_query}")
+        # One search term per rotation keeps us to a single API request.
+        query = random.choice(queries)
+        source = self._get_source()
         
-        # With an RSS auth token, Reddit's rate limit doesn't apply, so we can
-        # afford to pull from hot/new/top instead of just the same 25 hot posts
-        # every time - this is what actually gives more variety over a day of
-        # rotations. Without a token, stay conservative to avoid 429s.
-        rss_auth = self.config.get('reddit.rss_auth', '') or None
-        sorts = ['hot', 'new', 'top'] if rss_auth else ['hot']
-        
-        # Fetch candidate images
-        images = self.reddit.get_images_from_subreddits(
-            subreddit_list=subreddits_to_query,
-            limit=self.config.get('reddit.limit', 50),
-            filter_nsfw=self.config.get('reddit.filter_nsfw', True),
-            valid_extensions=self.config.get('reddit.valid_extensions'),
-            rss_auth=rss_auth,
-            sorts=sorts
-        )
-        
-        if not images:
-            logger.warning("No images found from subreddits")
+        try:
+            images = source.fetch_candidates(query, min_width, min_height, filter_nsfw)
+        except SourceError as e:
+            self.last_error = str(e)
+            logger.error(f"{source.name}: {e}")
+            return None
+        except requests.RequestException as e:
+            self.last_error = f"Network error reaching {source.name}"
+            logger.error(f"Network error fetching '{query}' from {source.name}: {redact(e)}")
+            return None
+        except ValueError as e:  # bad JSON
+            self.last_error = f"Unexpected response from {source.name}"
+            logger.error(f"Unexpected response from {source.name}: {e}")
             return None
         
-        # Skip images already shown recently, based on the same URL appearing
-        # in history. Falls back to the full candidate list if everything
-        # fetched this round has already been seen (better a repeat than
-        # no wallpaper at all).
+        if not images:
+            self.last_error = f"No images found for '{query}'"
+            logger.warning(self.last_error)
+            return None
+        
+        # Avoid repeats from the recent history; allow them if that's all we have.
         seen_urls = {entry.get('url') for entry in self.state.get('history', [])}
-        unseen_images = [img for img in images if img['url'] not in seen_urls]
-        
-        if unseen_images:
-            images = unseen_images
+        unseen = [img for img in images if img['url'] not in seen_urls]
+        if unseen:
+            images = unseen
         else:
-            logger.debug("All fetched images were already shown recently - allowing repeats")
+            logger.debug("All candidates were shown recently - allowing repeats")
         
-        # Shuffle to avoid always trying the same image first
-        random.shuffle(images)
-        
-        # Try each image until we find one with valid resolution
-        for image_info in images:
-            temp_path = self.config.cache_dir / 'temp_validation.jpg'
-            
-            try:
-                # Download and validate
-                if RedditHandler.download_image(image_info['url'], str(temp_path)):
-                    if WallpaperSetter.validate_image(str(temp_path), min_width, min_height):
-                        logger.info(f"Found valid wallpaper: {image_info['title']}")
-                        return image_info
-                    else:
-                        logger.debug(f"Image rejected (resolution): {image_info['title']}")
-                else:
-                    logger.debug(f"Failed to download: {image_info['url']}")
-            
-            except Exception as e:
-                logger.debug(f"Error validating image: {e}")
-                continue
-        
-        logger.warning(f"No valid wallpapers found (tested {len(images)} images)")
-        return None
+        return random.choice(images)
     
     def set_random_wallpaper(self) -> bool:
         """
@@ -180,7 +173,7 @@ class WallpaperManager:
         # Fetch random image
         image_info = self.get_random_wallpaper()
         if not image_info:
-            logger.error("Failed to get image from Reddit")
+            logger.error("Failed to get a wallpaper image")
             self._record_failure()
             return False
         
@@ -189,8 +182,8 @@ class WallpaperManager:
         save_path = self.config.cache_dir / filename
         
         # Download image
-        if not RedditHandler.download_image(image_info['url'], str(save_path)):
-            logger.error(f"Failed to download image from {image_info['url']}")
+        if not download_image(image_info['url'], str(save_path)):
+            self.last_error = "Image download failed"
             self._record_failure()
             return False
         
@@ -202,8 +195,15 @@ class WallpaperManager:
         # Set as wallpaper
         if not WallpaperSetter.set_wallpaper(str(save_path)):
             logger.error("Failed to set wallpaper")
+            self.last_error = "Windows refused to set the wallpaper"
             self._record_failure()
             return False
+        
+        # Source-specific bookkeeping (Unsplash requires a download ping)
+        try:
+            self._get_source().mark_used(image_info)
+        except Exception as e:
+            logger.debug(f"mark_used failed: {redact(e)}")
         
         # Update state
         self.state['last_wallpaper_set'] = datetime.now().isoformat()
@@ -212,9 +212,12 @@ class WallpaperManager:
         self.state['last_image_info'] = {
             'title': image_info['title'],
             'subreddit': image_info['subreddit'],
-            'url': image_info['url']
+            'url': image_info['url'],
+            'page_url': image_info.get('page_url', '')
         }
         self.state.pop('last_failed_attempt', None)
+        self.state['consecutive_failures'] = 0
+        self.last_error = None
         
         # Append to history (most recent first), capped at 150 entries
         history = self.state.get('history', [])
@@ -231,15 +234,20 @@ class WallpaperManager:
         
         logger.info(
             f"Successfully set wallpaper: {image_info['title']} "
-            f"from r/{image_info['subreddit']}"
+            f"from {image_info['subreddit']}"
         )
         return True
     
     def _record_failure(self) -> None:
         """Record a failed rotation attempt so should_rotate() backs off
-        instead of retrying every loop tick until it succeeds."""
+        (exponentially) instead of retrying every loop tick until it succeeds."""
         self.state['last_failed_attempt'] = datetime.now().isoformat()
+        self.state['consecutive_failures'] = self.state.get('consecutive_failures', 0) + 1
         self._save_state()
+        logger.info(
+            f"Rotation failed {self.state['consecutive_failures']} time(s) in a row - "
+            f"next attempt in {self.retry_delay_minutes()} min"
+        )
     
     def cleanup_old_images(self, keep_count: int = 10) -> None:
         """
@@ -276,7 +284,7 @@ class WallpaperManager:
         
         try:
             image_info = self.state.get('last_image_info', {})
-            title = image_info.get('title', 'wallpaper').replace('/', '_')[:50]
+            title = re.sub(r'[<>:"/\\|?*]', '_', image_info.get('title', 'wallpaper'))[:50]
             
             filename = f"saved_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{title}.jpg"
             save_path = self.config.saved_images_dir / filename

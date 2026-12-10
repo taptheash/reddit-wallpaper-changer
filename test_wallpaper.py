@@ -1,113 +1,64 @@
 #!/usr/bin/env python3
 """
-Quick test script to verify Reddit Wallpaper Changer works.
-Run this to test fetching images without starting the full app.
+Quick check that the configured image source works - fetches one batch of
+candidates, downloads one image to a temp file, and reports its size.
+Does NOT change your wallpaper.
+
+Run from the project root:  python test_wallpaper.py
+Optional: python test_wallpaper.py unsplash   (test a provider other than the configured one)
 """
 
+import logging
 import sys
-import os
+import tempfile
 from pathlib import Path
 
-# Add src to path
 sys.path.insert(0, str(Path(__file__).parent / 'src'))
 
-from reddit_handler import RedditHandler
 from config_manager import ConfigManager
-import logging
+from image_sources import build_source, download_image, SourceError
 
-# Setup logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format='%(levelname)s - %(message)s')
 
 
-def test_rss_fetching():
-    """Test fetching images from Reddit RSS."""
-    print("=" * 60)
-    print("Reddit Wallpaper Changer - RSS Fetch Test")
-    print("=" * 60)
-    
-    # Load config
-    print("\n1. Loading config...")
+def main():
     config = ConfigManager()
-    print(f"   ✓ Config loaded from: {config.config_path}")
-    
-    # Initialize handler
-    print("\n2. Initializing Reddit RSS handler...")
-    reddit = RedditHandler()
-    print("   ✓ Handler initialized (no authentication needed!)")
-    
-    # Fetch images
-    subreddits = config.get('reddit.subreddits', ['EarthPorn', 'SpacePorn'])
-    print(f"\n3. Fetching images from: {subreddits}")
-    
-    images = reddit.get_images_from_subreddits(
-        subreddit_list=subreddits,
-        limit=config.get('reddit.limit', 50),
-        filter_nsfw=config.get('reddit.filter_nsfw', True)
-    )
-    
-    if not images:
-        print("   ✗ No images found!")
-        return False
-    
-    print(f"   ✓ Found {len(images)} images")
-    
-    # Show results
-    print("\n4. Sample images:")
-    for i, img in enumerate(images[:5], 1):
-        print(f"\n   [{i}] {img['title'][:50]}...")
-        print(f"       Subreddit: r/{img['subreddit']}")
-        print(f"       URL: {img['url'][:60]}...")
-    
-    # Try to download one
-    print("\n5. Testing image download...")
-    if images:
-        test_img = images[0]
-        temp_path = "test_download.jpg"
-        
-        if RedditHandler.download_image(test_img['url'], temp_path, timeout=15):
-            size = os.path.getsize(temp_path)
-            print(f"   ✓ Downloaded: {size:,} bytes")
-            
-            # Check resolution
-            try:
-                from PIL import Image
-                with Image.open(temp_path) as img:
-                    print(f"   ✓ Resolution: {img.width}x{img.height}")
-                    min_w, min_h = config.get('wallpaper.min_resolution', [1920, 1080])
-                    if img.width >= min_w and img.height >= min_h:
-                        print(f"   ✓ Meets minimum requirement ({min_w}x{min_h})")
-                    else:
-                        print(f"   ✗ Below minimum ({min_w}x{min_h})")
-            except Exception as e:
-                print(f"   ✗ Could not check resolution: {e}")
-            
-            # Cleanup
-            try:
-                os.remove(temp_path)
-            except:
-                pass
-        else:
-            print(f"   ✗ Failed to download")
-            return False
-    
-    print("\n" + "=" * 60)
-    print("✓ All tests passed! The wallpaper changer should work.")
-    print("=" * 60)
-    print("\nNext steps:")
-    print("1. Customize subreddits in config if desired")
-    print("2. Run: python src/main.py")
-    print("3. Right-click the tray icon to change wallpaper")
-    
-    return True
+    if len(sys.argv) > 1:
+        config.config.setdefault('source', {})['provider'] = sys.argv[1]  # in-memory only
 
+    source = build_source(config)
+    queries = config.get('source.queries', ['landscape'])
+    min_w, min_h = config.get('wallpaper.min_resolution', [1920, 1080])
 
-if __name__ == "__main__":
+    print(f"Provider:   {source.name}")
+    print(f"Search:     '{queries[0]}' (min {min_w}x{min_h})")
+
     try:
-        success = test_rss_fetching()
-        sys.exit(0 if success else 1)
-    except Exception as e:
-        print(f"\n✗ Error: {e}")
-        import traceback
-        traceback.print_exc()
-        sys.exit(1)
+        images = source.fetch_candidates(queries[0], min_w, min_h,
+                                         config.get('source.filter_nsfw', True))
+    except SourceError as e:
+        print(f"FAILED: {e}")
+        return 1
+
+    print(f"Candidates: {len(images)}")
+    if not images:
+        print("No images returned - try a broader search term.")
+        return 1
+
+    for img in images[:3]:
+        print(f"  - {img['title']}  [{img['width']}x{img['height']}]  {img['subreddit']}")
+
+    tmp = Path(tempfile.gettempdir()) / 'wallpaper_source_test.jpg'
+    if not download_image(images[0]['url'], str(tmp)):
+        print("FAILED: could not download the first image")
+        return 1
+
+    from PIL import Image
+    with Image.open(tmp) as im:
+        print(f"Downloaded: {im.size[0]}x{im.size[1]}, {tmp.stat().st_size / 1e6:.1f} MB -> {tmp}")
+    print("OK - source is working.")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

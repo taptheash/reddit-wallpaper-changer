@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Settings GUI for Reddit Wallpaper Changer.
+Settings GUI for Wallpaper Changer.
 Standalone tkinter app - reads/writes the same config.json the tray app uses.
 Launched from the tray menu as a separate process.
 """
@@ -25,23 +25,23 @@ class SettingsWindow:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Wallpaper Changer - Settings")
-        self.root.geometry("520x480")
-        self.root.minsize(480, 420)
+        self.root.geometry("540x560")
+        self.root.minsize(500, 520)
 
         self.config = ConfigManager()
 
         notebook = ttk.Notebook(self.root)
         notebook.pack(fill='both', expand=True, padx=10, pady=(10, 0))
 
-        self.subreddits_tab = ttk.Frame(notebook)
+        self.source_tab = ttk.Frame(notebook)
         self.rotation_tab = ttk.Frame(notebook)
         self.history_tab = ttk.Frame(notebook)
 
-        notebook.add(self.subreddits_tab, text='Subreddits')
+        notebook.add(self.source_tab, text='Source')
         notebook.add(self.rotation_tab, text='Rotation & Quality')
         notebook.add(self.history_tab, text='History')
 
-        self._build_subreddits_tab()
+        self._build_source_tab()
         self._build_rotation_tab()
         self._build_history_tab()
 
@@ -55,86 +55,95 @@ class SettingsWindow:
         ttk.Button(bottom, text="Save", command=self._on_save).pack(side='right')
         ttk.Button(bottom, text="Close", command=self.root.destroy).pack(side='right', padx=(0, 8))
 
-    # ---------------- Subreddits tab ----------------
+    # ---------------- Source tab ----------------
 
-    def _build_subreddits_tab(self):
-        frame = self.subreddits_tab
+    PROVIDERS = {
+        'wallhaven': "Wallhaven - no key needed, photos + digital art",
+        'unsplash': "Unsplash - real photography, needs free access key",
+    }
 
-        ttk.Label(frame, text="Subreddits to pull wallpapers from:").pack(
-            anchor='w', padx=10, pady=(10, 4)
+    def _build_source_tab(self):
+        frame = self.source_tab
+
+        ttk.Label(frame, text="Image source:").pack(anchor='w', padx=10, pady=(10, 4))
+        self.provider_var = tk.StringVar(value=self.config.get('source.provider', 'wallhaven'))
+        for key, label in self.PROVIDERS.items():
+            ttk.Radiobutton(frame, text=label, value=key, variable=self.provider_var).pack(
+                anchor='w', padx=20
+            )
+
+        ttk.Separator(frame, orient='horizontal').pack(fill='x', padx=10, pady=10)
+
+        ttk.Label(frame, text="Search terms (one is picked at random each rotation):").pack(
+            anchor='w', padx=10, pady=(0, 4)
         )
-
         list_frame = ttk.Frame(frame)
         list_frame.pack(fill='both', expand=True, padx=10)
 
-        self.subreddit_listbox = tk.Listbox(list_frame, height=8)
-        self.subreddit_listbox.pack(side='left', fill='both', expand=True)
-
-        scrollbar = ttk.Scrollbar(list_frame, command=self.subreddit_listbox.yview)
+        self.query_listbox = tk.Listbox(list_frame, height=6)
+        self.query_listbox.pack(side='left', fill='both', expand=True)
+        scrollbar = ttk.Scrollbar(list_frame, command=self.query_listbox.yview)
         scrollbar.pack(side='right', fill='y')
-        self.subreddit_listbox.config(yscrollcommand=scrollbar.set)
+        self.query_listbox.config(yscrollcommand=scrollbar.set)
 
-        for sub in self.config.get('reddit.subreddits', []):
-            self.subreddit_listbox.insert('end', sub)
+        for q in self.config.get('source.queries', []):
+            self.query_listbox.insert('end', q)
 
         add_frame = ttk.Frame(frame)
         add_frame.pack(fill='x', padx=10, pady=8)
-
-        self.new_subreddit_var = tk.StringVar()
-        entry = ttk.Entry(add_frame, textvariable=self.new_subreddit_var)
+        self.new_query_var = tk.StringVar()
+        entry = ttk.Entry(add_frame, textvariable=self.new_query_var)
         entry.pack(side='left', fill='x', expand=True)
-        entry.bind('<Return>', lambda e: self._add_subreddit())
-
-        ttk.Button(add_frame, text="Add", command=self._add_subreddit).pack(side='left', padx=(6, 0))
-        ttk.Button(add_frame, text="Remove Selected", command=self._remove_subreddit).pack(
+        entry.bind('<Return>', lambda e: self._add_query())
+        ttk.Button(add_frame, text="Add", command=self._add_query).pack(side='left', padx=(6, 0))
+        ttk.Button(add_frame, text="Remove Selected", command=self._remove_query).pack(
             side='left', padx=(6, 0)
         )
-
         ttk.Label(
-            frame,
-            text="Enter the subreddit name without r/ (e.g. EarthPorn)",
+            frame, text="e.g. landscape, mountains, space, autumn forest, ocean",
             foreground='gray'
-        ).pack(anchor='w', padx=10, pady=(0, 10))
+        ).pack(anchor='w', padx=10)
 
-        ttk.Separator(frame, orient='horizontal').pack(fill='x', padx=10, pady=(4, 10))
+        ttk.Separator(frame, orient='horizontal').pack(fill='x', padx=10, pady=10)
 
-        ttk.Label(frame, text="RSS auth token (recommended - avoids rate limiting):").pack(
-            anchor='w', padx=10
+        keys = ttk.Frame(frame)
+        keys.pack(fill='x', padx=10, pady=(0, 10))
+        keys.columnconfigure(1, weight=1)
+
+        ttk.Label(keys, text="Unsplash access key:").grid(row=0, column=0, sticky='w', pady=2)
+        self.unsplash_key_var = tk.StringVar(value=self.config.get('source.unsplash.access_key', ''))
+        ttk.Entry(keys, textvariable=self.unsplash_key_var, show='*').grid(
+            row=0, column=1, sticky='ew', padx=(8, 0), pady=2
         )
-        self.rss_auth_var = tk.StringVar(value=self.config.get('reddit.rss_auth', ''))
-        ttk.Entry(frame, textvariable=self.rss_auth_var, show='*').pack(
-            fill='x', padx=10, pady=(4, 4)
+        ttk.Label(keys, text="Wallhaven API key (optional):").grid(row=1, column=0, sticky='w', pady=2)
+        self.wallhaven_key_var = tk.StringVar(value=self.config.get('source.wallhaven.api_key', ''))
+        ttk.Entry(keys, textvariable=self.wallhaven_key_var, show='*').grid(
+            row=1, column=1, sticky='ew', padx=(8, 0), pady=2
         )
         ttk.Label(
             frame,
             text=(
-                "Reddit rate-limits anonymous RSS requests to about 1/minute. "
-                "Get a personal token from reddit.com/prefs/feeds (paste the part "
-                "after the ? - looks like 'user=xxxx&feed=yyyy'). Leave blank to "
-                "use unauthenticated requests, which may hit occasional 429 errors."
+                "Unsplash: create a free app at unsplash.com/developers and paste its "
+                "Access Key. Wallhaven works without a key; one is only needed for "
+                "non-SFW results."
             ),
-            foreground='gray',
-            wraplength=460,
-            justify='left'
+            foreground='gray', wraplength=480, justify='left'
         ).pack(anchor='w', padx=10, pady=(0, 10))
 
-    def _add_subreddit(self):
-        name = self.new_subreddit_var.get().strip().lstrip('r/').strip()
-        if not name:
+    def _add_query(self):
+        q = self.new_query_var.get().strip()
+        if not q:
             return
-        existing = self.subreddit_listbox.get(0, 'end')
-        if name.lower() in [s.lower() for s in existing]:
-            messagebox.showinfo("Already added", f"r/{name} is already in the list.")
+        existing = [x.lower() for x in self.query_listbox.get(0, 'end')]
+        if q.lower() in existing:
+            messagebox.showinfo("Already added", f"'{q}' is already in the list.")
             return
-        self.subreddit_listbox.insert('end', name)
-        self.new_subreddit_var.set('')
+        self.query_listbox.insert('end', q)
+        self.new_query_var.set('')
 
-    def _remove_subreddit(self):
-        selection = self.subreddit_listbox.curselection()
-        if not selection:
-            return
-        for index in reversed(selection):
-            self.subreddit_listbox.delete(index)
+    def _remove_query(self):
+        for index in reversed(self.query_listbox.curselection()):
+            self.query_listbox.delete(index)
 
     # ---------------- Rotation & Quality tab ----------------
 
@@ -168,9 +177,9 @@ class SettingsWindow:
         ttk.Entry(res_frame, textvariable=self.min_height_var, width=6).pack(side='left')
 
         row += 1
-        self.filter_nsfw_var = tk.BooleanVar(value=self.config.get('reddit.filter_nsfw', True))
+        self.filter_nsfw_var = tk.BooleanVar(value=self.config.get('source.filter_nsfw', True))
         ttk.Checkbutton(
-            frame, text="Filter out NSFW posts", variable=self.filter_nsfw_var
+            frame, text="Safe-for-work images only", variable=self.filter_nsfw_var
         ).grid(row=row, column=0, columnspan=2, sticky='w', **pad)
 
         row += 1
@@ -192,14 +201,14 @@ class SettingsWindow:
         ttk.Label(top, text="Recently set wallpapers:").pack(side='left')
         ttk.Button(top, text="Refresh", command=self._load_history).pack(side='right')
 
-        columns = ('time', 'title', 'subreddit')
+        columns = ('time', 'title', 'source')
         self.history_tree = ttk.Treeview(frame, columns=columns, show='headings', height=14)
         self.history_tree.heading('time', text='When')
         self.history_tree.heading('title', text='Title')
-        self.history_tree.heading('subreddit', text='Subreddit')
+        self.history_tree.heading('source', text='Source')
         self.history_tree.column('time', width=120, anchor='w')
-        self.history_tree.column('title', width=240, anchor='w')
-        self.history_tree.column('subreddit', width=100, anchor='w')
+        self.history_tree.column('title', width=220, anchor='w')
+        self.history_tree.column('source', width=140, anchor='w')
         self.history_tree.pack(fill='both', expand=True, padx=10)
 
         btn_frame = ttk.Frame(frame)
@@ -308,10 +317,14 @@ class SettingsWindow:
     # ---------------- Save ----------------
 
     def _on_save(self):
-        # Validate and collect subreddits
-        subreddits = list(self.subreddit_listbox.get(0, 'end'))
-        if not subreddits:
-            messagebox.showerror("Invalid", "You need at least one subreddit.")
+        # Validate and collect search terms
+        queries = list(self.query_listbox.get(0, 'end'))
+        if not queries:
+            messagebox.showerror("Invalid", "You need at least one search term.")
+            return
+        provider = self.provider_var.get()
+        if provider == 'unsplash' and not self.unsplash_key_var.get().strip():
+            messagebox.showerror("Missing key", "Unsplash needs an access key (see the Source tab).")
             return
 
         # Validate interval
@@ -333,11 +346,13 @@ class SettingsWindow:
             messagebox.showerror("Invalid", "Resolution values must be positive whole numbers.")
             return
 
-        self.config.set('reddit.subreddits', subreddits)
+        self.config.set('source.provider', provider)
+        self.config.set('source.queries', queries)
+        self.config.set('source.unsplash.access_key', self.unsplash_key_var.get().strip())
+        self.config.set('source.wallhaven.api_key', self.wallhaven_key_var.get().strip())
+        self.config.set('source.filter_nsfw', bool(self.filter_nsfw_var.get()))
         self.config.set('wallpaper.rotation_interval_hours', interval)
         self.config.set('wallpaper.min_resolution', [min_width, min_height])
-        self.config.set('reddit.filter_nsfw', bool(self.filter_nsfw_var.get()))
-        self.config.set('reddit.rss_auth', self.rss_auth_var.get().strip())
 
         self.status_var.set("Saved!")
         self.root.after(2000, lambda: self.status_var.set(""))

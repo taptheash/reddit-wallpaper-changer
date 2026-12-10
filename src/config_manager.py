@@ -47,6 +47,8 @@ class ConfigManager:
             except json.JSONDecodeError as e:
                 logger.error(f"Failed to parse config: {e}")
                 self.config = self._get_default_config()
+            if self._migrate():
+                self.save()
         else:
             logger.info(f"Config not found, creating default at {self.config_path}")
             self.config = self._get_default_config()
@@ -86,21 +88,67 @@ class ConfigManager:
         config[keys[-1]] = value
         self.save()
     
+    # Rough search-term equivalents for subreddits people had configured
+    # before Reddit killed RSS. Anything not listed becomes "landscape".
+    SUBREDDIT_TO_QUERY = {
+        "earthporn": "landscape",
+        "spaceporn": "space",
+        "imaginarylandscapes": "fantasy landscape",
+        "skyporn": "sky",
+        "cityporn": "city",
+        "waterporn": "ocean",
+        "villageporn": "village",
+        "winterporn": "winter",
+        "autumnporn": "autumn",
+        "wallpapers": "nature",
+        "wallpaper": "nature",
+        "astrophotography": "galaxy",
+        "natureisfuckinglit": "nature",
+    }
+
+    def _migrate(self) -> bool:
+        """Add the 'source' section for configs written by the Reddit-era app.
+        Leaves the old 'reddit' section in place (harmless, and lets you roll back).
+
+        Returns:
+            True if the config was changed and should be saved
+        """
+        if 'source' in self.config:
+            return False
+
+        old = self.config.get('reddit', {}) or {}
+        queries = []
+        for sub in old.get('subreddits', []) or []:
+            q = self.SUBREDDIT_TO_QUERY.get(str(sub).lower())
+            if q and q not in queries:
+                queries.append(q)
+        if not queries:
+            queries = ["landscape"]
+
+        defaults = self._get_default_config()['source']
+        defaults['queries'] = queries
+        defaults['filter_nsfw'] = old.get('filter_nsfw', True)
+        self.config['source'] = defaults
+        logger.info(f"Migrated config from Reddit subreddits to search terms: {queries}")
+        return True
+
     @staticmethod
     def _get_default_config() -> Dict[str, Any]:
         """Return default configuration."""
         return {
-            "reddit": {
-                "subreddits": [
-                    "EarthPorn",
-                    "SpacePorn",
-                    "ImaginaryLandscapes"
-                ],
-                "sort_by": "hot",
-                "limit": 50,
+            "source": {
+                "provider": "wallhaven",
+                "queries": ["landscape", "mountains", "space"],
                 "filter_nsfw": True,
-                "rss_auth": "",
-                "valid_extensions": [".jpg", ".jpeg", ".png", ".webp"]
+                "wallhaven": {
+                    "api_key": "",
+                    "categories": "100",
+                    "sorting": "toplist",
+                    "top_range": "1y"
+                },
+                "unsplash": {
+                    "access_key": ""
+                }
             },
             "wallpaper": {
                 "rotation_interval_hours": 6,

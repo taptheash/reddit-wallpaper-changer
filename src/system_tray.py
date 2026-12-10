@@ -88,12 +88,20 @@ class SystemTrayApp:
         image_info = self.manager.state.get('last_image_info', {})
         
         if image_info:
-            title = image_info.get('title', 'Unknown')[:40]
-            subreddit = image_info.get('subreddit', 'Unknown')
-            return f"{title} | r/{subreddit}"
+            # Windows caps tray tooltips at 127 chars
+            title = image_info.get('title', 'Unknown')[:60]
+            label = self._source_label(image_info)
+            return f"{title} | {label}"[:127]
         
         return "Wallpaper Changer - Ready"
     
+    @staticmethod
+    def _source_label(image_info: dict) -> str:
+        """Display label for where an image came from. Old Reddit-era history
+        entries store a bare subreddit name, so prefix those with r/."""
+        label = image_info.get('subreddit', 'Unknown')
+        return label if ':' in label else f"r/{label}"
+
     def get_menu(self):
         """Build the context menu."""
         count = self.manager.state.get('rotation_count', 0)
@@ -152,6 +160,9 @@ class SystemTrayApp:
                     self._icon_cache = None
                     self._update_icon_and_menu(icon)
                     self._notify_wallpaper_changed(icon)
+                else:
+                    # User clicked - always tell them why nothing happened
+                    self._notify_failure(icon)
             finally:
                 self._changing = False
         
@@ -235,13 +246,20 @@ class SystemTrayApp:
         try:
             image_info = self.manager.state.get('last_image_info', {})
             title = image_info.get('title', 'New wallpaper')[:60]
-            subreddit = image_info.get('subreddit', 'Unknown')
-            icon.notify(title, f"r/{subreddit}")
+            icon.notify(title, self._source_label(image_info))
         except Exception as e:
             # Balloon notifications aren't supported on all platforms/backends -
             # this should never break the wallpaper change itself.
             logger.debug(f"Failed to show notification: {e}")
     
+    def _notify_failure(self, icon):
+        """Toast explaining why a wallpaper change failed."""
+        try:
+            reason = self.manager.last_error or "Unknown error - see log"
+            icon.notify(reason[:200], "Wallpaper change failed")
+        except Exception as e:
+            logger.debug(f"Failed to show notification: {e}")
+
     def rotation_loop(self):
         """Background thread for wallpaper rotation."""
         logger.info("Starting rotation loop")
@@ -263,6 +281,10 @@ class SystemTrayApp:
                         if self.icon:
                             self._update_icon_and_menu(self.icon)
                             self._notify_wallpaper_changed(self.icon)
+                    elif self.icon and self.manager.state.get('consecutive_failures') == 3:
+                        # Scheduled rotations fail quietly, but after 3 in a row
+                        # say something once - the Reddit outage went unnoticed for 9 days.
+                        self._notify_failure(self.icon)
                 
                 time.sleep(60)
             
@@ -281,7 +303,7 @@ class SystemTrayApp:
         self.rotation_thread.start()
         
         icon = pystray.Icon(
-            name="reddit-wallpaper-changer",
+            name="wallpaper-changer",
             icon=self.create_icon_from_wallpaper(),
             title=self.get_tooltip(),
             menu=self.get_menu()

@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-Reddit Wallpaper Changer
-A configurable Windows wallpaper changer that downloads images from Reddit.
+Wallpaper Changer
+A configurable Windows wallpaper changer that pulls images from Wallhaven or
+Unsplash. (Originally Reddit-based - Reddit retired RSS feeds in Nov 2026.)
 """
 
 import logging
+import logging.handlers
 import sys
 import os
 from pathlib import Path
 
 # Import modules
 from config_manager import ConfigManager
-from reddit_handler import RedditHandler
 from wallpaper_manager import WallpaperManager
 from system_tray import SystemTrayApp
 
@@ -34,7 +35,10 @@ def setup_logging(log_level: str = "INFO"):
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / 'wallpaper_changer.log'
     
-    file_handler = logging.FileHandler(log_file)
+    # Cap the log at ~2 MB x 3 files (the old unrotated log reached 12 MB)
+    file_handler = logging.handlers.RotatingFileHandler(
+        log_file, maxBytes=2 * 1024 * 1024, backupCount=3, encoding='utf-8'
+    )
     file_handler.setFormatter(logging.Formatter(log_format))
     
     # Root logger
@@ -63,19 +67,17 @@ def main():
     
     # Setup logging
     logger = setup_logging()
-    logger.info("Starting Reddit Wallpaper Changer (RSS Mode - No Authentication Needed)")
+    logger.info("Starting Wallpaper Changer")
     
     try:
         # Load configuration
         config_manager = ConfigManager()
         logger.info(f"Config location: {config_manager.config_path}")
+        level = str(config_manager.get('app.log_level', 'INFO')).upper()
+        logging.getLogger().setLevel(getattr(logging, level, logging.INFO))
         
-        # Initialize Reddit RSS handler (no authentication needed)
-        reddit_handler = RedditHandler()
-        logger.info("Reddit RSS handler initialized (no authentication required)")
-        
-        # Initialize wallpaper manager
-        wallpaper_manager = WallpaperManager(config_manager, reddit_handler)
+        # Initialize wallpaper manager (builds the configured image source)
+        wallpaper_manager = WallpaperManager(config_manager)
         
         # Initialize and run system tray app
         tray_app = SystemTrayApp(wallpaper_manager, config_manager)

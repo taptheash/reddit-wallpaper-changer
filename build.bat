@@ -1,9 +1,9 @@
 @echo off
-REM Build script for Reddit Wallpaper Changer - creates a standalone .exe
+REM Build script for Wallpaper Changer - creates a standalone .exe
 REM Run this from the project root: C:\Users\dwcha\Claude\reddit-wallpaper-changer
 
 echo ============================================
-echo Reddit Wallpaper Changer - Build
+echo Wallpaper Changer - Build
 echo ============================================
 
 REM Install PyInstaller if not already present
@@ -23,8 +23,6 @@ python -m PyInstaller ^
     --name "WallpaperChanger" ^
     --collect-all pystray ^
     --collect-all PIL ^
-    --collect-all feedparser ^
-    --collect-all bs4 ^
     --distpath dist ^
     --workpath build ^
     --specpath build ^

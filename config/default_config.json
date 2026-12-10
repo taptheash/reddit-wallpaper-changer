@@ -1,21 +1,28 @@
 {
-  "reddit": {
-    "subreddits": [
-      "EarthPorn",
-      "SpacePorn",
-      "ImaginaryLandscapes"
+  "source": {
+    "provider": "wallhaven",
+    "queries": [
+      "landscape",
+      "mountains",
+      "space"
     ],
-    "sort_by": "hot",
-    "limit": 50,
     "filter_nsfw": true,
-    "rss_auth": "",
-    "valid_extensions": [".jpg", ".jpeg", ".png", ".webp"]
+    "wallhaven": {
+      "api_key": "",
+      "categories": "100",
+      "sorting": "toplist",
+      "top_range": "1y"
+    },
+    "unsplash": {
+      "access_key": ""
+    }
   },
   "wallpaper": {
     "rotation_interval_hours": 6,
-    "cache_directory": "cache/images",
-    "min_resolution": [1920, 1080],
-    "save_directory": "saved_images"
+    "min_resolution": [
+      1920,
+      1080
+    ]
   },
   "app": {
     "run_on_startup": true,
